@@ -1,0 +1,9 @@
+Package: com.axs.opensplit
+Name: 自由分屏
+Version: 0.1.0
+Architecture: iphoneos-arm64e
+Description: Independent native split-window implementation for SpringBoard. Disabled by default; iOS 16.0+ RootHide only.
+Maintainer: OpenSplit
+Author: OpenSplit
+Section: Tweaks
+Depends: firmware (>= 16.0), mobilesubstrate, preferenceloader

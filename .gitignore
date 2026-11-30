@@ -1,0 +1,13 @@
+.DS_Store
+.theos/
+.theos-toolchain/
+.sdk-source/
+packages/
+obj/
+*.o
+*.dSYM/
+__pycache__/
+*.pyc
+cloud-build.log
+package-verification.json
+toolchain-report.json

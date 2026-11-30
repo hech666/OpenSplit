@@ -1,0 +1,79 @@
+name: Build 自由分屏 RootHide arm64e
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  THEOS: ${{ github.workspace }}/.theos-toolchain
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+jobs:
+  roothide-arm64e:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout OpenSplit source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select Apple Xcode 16.4
+        run: |
+          set -euo pipefail
+          test -d /Applications/Xcode_16.4.app
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          xcrun clang --version
+          xcrun ld -version_details
+      - name: Checkout native RootHide Theos at fixed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: roothide/theos
+          ref: 958fea4f779943505b15b93c88bb4db8d97b346d
+          path: .theos-toolchain
+          submodules: recursive
+      - name: Checkout fixed SDK source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: theos/sdks
+          ref: 0222fd5413cf4b9af096f37b4621afa2688572f7
+          path: .sdk-source
+          sparse-checkout: iPhoneOS16.5.sdk
+      - name: Prepare host tools and SDK
+        run: |
+          set -euo pipefail
+          for formula in dpkg xz ldid; do
+            brew list --formula "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          mkdir -p "$THEOS/sdks"
+          cp -R .sdk-source/iPhoneOS16.5.sdk "$THEOS/sdks/"
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          sdk = pathlib.Path(os.environ['THEOS'])/'sdks/iPhoneOS16.5.sdk'
+          d = plistlib.loads((sdk/'SDKSettings.plist').read_bytes())
+          print('SDK directory is 16.5; actual metadata:', {k:d.get(k) for k in ('Version','DisplayName','CanonicalName')})
+          PY
+      - name: Build native package and verify payload
+        run: |
+          set -euo pipefail
+          python3 tools/doctor.py > toolchain-report.json
+          sh build.sh roothide 2>&1 | tee cloud-build.log
+          python3 tools/verify.py --source --packages > package-verification.json
+      - name: Upload package and build evidence only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: OpenSplit-RootHide-arm64e-${{ github.run_number }}
+          path: |
+            packages/*.deb
+            package-verification.json
+            toolchain-report.json
+            cloud-build.log
+          if-no-files-found: error
+      - name: Upload failed build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: OpenSplit-build-failure-${{ github.run_number }}
+          path: |
+            toolchain-report.json
+            cloud-build.log
+          if-no-files-found: ignore

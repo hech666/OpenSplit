@@ -1,0 +1,36 @@
+{
+  "scope": "actual arm64e object compilation only; not production ABI/link/package/device verification",
+  "compiler": "Alpine clang version 21.1.2\nTarget: aarch64-alpine-linux-musl\nThread model: posix\nInstalledDir: /var/minis/shared/toolchains/llvm21/usr/lib/llvm21/bin\n",
+  "sdk_metadata": "16.4",
+  "objects": [
+    {
+      "source": "AxsOpenSplitPrefs/AxsOpenSplitRootListController.m",
+      "command": [
+        "/var/minis/shared/toolchains/arm64e-modern/clang++",
+        "-x",
+        "objective-c",
+        "-target",
+        "arm64e-apple-ios16.0",
+        "-isysroot",
+        "/var/minis/shared/toolchains/sdks/iPhoneOS16.5.sdk",
+        "-fobjc-arc",
+        "-fblocks",
+        "-Wall",
+        "-Wextra",
+        "-DTHEOS_PACKAGE_SCHEME_ROOTHIDE=1",
+        "-I/tmp/axs-opensplit-official-headers",
+        "-I/var/minis/shared/toolchains/theos/vendor/include",
+        "-c",
+        "/var/minis/workspace/opensplit/OpenSplit/AxsOpenSplitPrefs/AxsOpenSplitRootListController.m",
+        "-o",
+        "/tmp/axs-opensplit-prefs-check/AxsOpenSplitRootListController.o"
+      ],
+      "exit": 0,
+      "warnings": 0,
+      "log": "/tmp/axs-opensplit-prefs-check/AxsOpenSplitRootListController.log",
+      "object": "/tmp/axs-opensplit-prefs-check/AxsOpenSplitRootListController.o",
+      "sha256": "05582b76c21b99bbe63e2aa5008707412af2ef6939ae0a026a6541ca94851181",
+      "cpu_subtype": "0x80000002"
+    }
+  ]
+}

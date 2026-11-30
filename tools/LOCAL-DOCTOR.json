@@ -1,0 +1,26 @@
+{
+  "host": "Linux-4.20.69-ish-aarch64-with",
+  "theos": "/var/minis/shared/toolchains/theos",
+  "checks": {
+    "/var/minis/shared/toolchains/theos/makefiles/common.mk": true,
+    "/var/minis/shared/toolchains/theos/vendor/mod/roothide": false,
+    "/var/minis/shared/toolchains/theos/vendor/include/roothide.h": false,
+    "/var/minis/shared/toolchains/theos/sdks/iPhoneOS16.5.sdk/SDKSettings.plist": true
+  },
+  "commands": {
+    "make": "/usr/bin/make",
+    "perl": "/usr/bin/perl",
+    "python3": "/usr/bin/python3",
+    "dpkg-deb": "/usr/bin/dpkg-deb",
+    "ldid": null,
+    "xcrun": null
+  },
+  "sdk_metadata": {
+    "Version": "16.4",
+    "DisplayName": "iOS 16.4",
+    "CanonicalName": "iphoneos16.4"
+  },
+  "compiler": "",
+  "production_build_ready": false,
+  "note": "Readiness only; no compiler/link/package/runtime success implied. Linux cross compilers are not the production Apple arm64e ABI proof."
+}
