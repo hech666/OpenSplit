@@ -98,6 +98,85 @@ static pid_t axs_opensplit_processID(id process) {
     return value > 0 && value <= INT_MAX ? (pid_t)value : 0;
 }
 
+static id<AxsOpenSplitNativeSceneManager> axs_opensplit_nativeSceneManager(void) {
+    id cls = NSClassFromString(@"FBSceneManager");
+    return axs_opensplit_signature(cls, @selector(sharedInstance), "@", @[]) ? [cls sharedInstance] : nil;
+}
+// After acquisition, use only the captured REAL identifier. Do not rediscover a
+// default scene during health/restore: another window may become the default.
+static id axs_opensplit_registeredScene(NSString *identifier) {
+    if (![identifier isKindOfClass:NSString.class] || !identifier.length) return nil;
+    id<AxsOpenSplitNativeSceneManager> manager = axs_opensplit_nativeSceneManager();
+    return axs_opensplit_signature(manager, @selector(sceneWithIdentifier:), "@", @[@"@"]) ?
+        [manager sceneWithIdentifier:identifier] : nil;
+}
+static BOOL axs_opensplit_usableScene(id<AxsOpenSplitNativeScene> scene, NSString *bundle,
+                                     NSString *expectedIdentifier, NSString **reason) {
+    *reason = @"scene=nil";
+    if (!scene) return NO;
+    if (!axs_opensplit_signature(scene, @selector(identifier), "@", @[]) ||
+        !axs_opensplit_signature(scene, @selector(clientProcess), "@", @[])) {
+        *reason = @"scene_getter_ABI"; return NO;
+    }
+    id identifier = [scene identifier];
+    if (![identifier isKindOfClass:NSString.class] || ![identifier length] ||
+        (expectedIdentifier && ![identifier isEqualToString:expectedIdentifier])) {
+        *reason = @"scene_identifier_mismatch"; return NO;
+    }
+    if (axs_opensplit_registeredScene(identifier) != scene) {
+        *reason = @"scene_not_registered"; return NO;
+    }
+    id process = [scene clientProcess];
+    if (!axs_opensplit_signature(process, @selector(bundleIdentifier), "@", @[]) ||
+        ![[(id<AxsOpenSplitNativeApplication>)process bundleIdentifier] isEqual:bundle]) {
+        *reason = process ? @"process_bundle_mismatch_or_ABI" : @"process=nil"; return NO;
+    }
+    pid_t pid = axs_opensplit_processID(process);
+    if (pid <= 0) {
+        NSMethodSignature *sig = [process methodSignatureForSelector:NSSelectorFromString(@"pid")];
+        *reason = [NSString stringWithFormat:@"pid_unusable(type=%s)", sig ? sig.methodReturnType : "missing"];
+        return NO;
+    }
+    if (kill(pid, 0) == -1 && errno == ESRCH) { *reason = @"process_exited"; return NO; }
+    *reason = @"live";
+    return YES;
+}
+static id axs_opensplit_primaryHandleScene(id application, NSString *bundle,
+                                           NSMutableDictionary *diagnostics, BOOL *supported) {
+    id factory = NSClassFromString(@"SBDeviceApplicationSceneEntity");
+    if (!axs_opensplit_signature(factory, @selector(defaultEntityWithApplicationForMainDisplay:), "@", @[@"@"])) {
+        diagnostics[@"entity"] = @"factory_unavailable_or_ABI"; return nil;
+    }
+    *supported = YES;
+    id<AxsOpenSplitNativeSceneEntity> entity = [factory defaultEntityWithApplicationForMainDisplay:application];
+    diagnostics[@"entity"] = entity ? @"resolved" : @"nil";
+    if (!entity) return nil;
+    if (!axs_opensplit_signature(entity, @selector(sceneHandle), "@", @[])) {
+        diagnostics[@"handle"] = @"getter_ABI"; return nil;
+    }
+    id<AxsOpenSplitNativeSceneHandle> handle = [entity sceneHandle];
+    if (!handle) { diagnostics[@"handle"] = @"nil"; return nil; }
+    if (!axs_opensplit_signature(handle, @selector(sceneIdentifier), "@", @[]) ||
+        !axs_opensplit_signature(handle, @selector(sceneIfExists), "@", @[])) {
+        diagnostics[@"handle"] = @"scene_getter_ABI"; return nil;
+    }
+    id identifier = [handle sceneIdentifier];
+    if (![identifier isKindOfClass:NSString.class] || ![identifier length]) {
+        diagnostics[@"handle"] = @"identifier_missing"; return nil;
+    }
+    id scene = [handle sceneIfExists];
+    NSString *reason = nil;
+    BOOL usable = axs_opensplit_usableScene(scene, bundle, identifier, &reason);
+    diagnostics[@"handle"] = reason;
+    return usable ? scene : nil;
+}
+static NSString *axs_opensplit_discoverySummary(NSDictionary *diagnostics) {
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *key in @[@"entity", @"handle", @"base", @"legacy", @"enumeration", @"exception"])
+        if (diagnostics[key]) [parts addObject:[NSString stringWithFormat:@"%@=%@", key, diagnostics[key]]];
+    return [parts componentsJoinedByString:@"; "];
+}
+
 @interface AxsOpenSplitSceneSession () {
     NSString *_axs_opensplit_bundle;
     NSString *_axs_opensplit_sceneID;
@@ -117,8 +196,9 @@ static pid_t axs_opensplit_processID(id process) {
     BOOL _axs_opensplit_focusWarning;
     pid_t _axs_opensplit_pid;
     CGSize _axs_opensplit_size;
+    NSMutableDictionary *_axs_opensplit_discoveryDiagnostics;
 }
-+ (id<AxsOpenSplitNativeScene>)axs_opensplit_discoverSceneForApplication:(id<AxsOpenSplitNativeApplication>)application error:(NSError * _Nullable * _Nullable)error;
++ (id<AxsOpenSplitNativeScene>)axs_opensplit_discoverSceneForApplication:(id<AxsOpenSplitNativeApplication>)application diagnostics:(NSMutableDictionary * _Nullable)diagnostics error:(NSError * _Nullable * _Nullable)error;
 - (void)axs_opensplit_finishOpen:(NSError * _Nullable)error;
 - (void)axs_opensplit_pollForScene:(NSUInteger)generation deadline:(CFTimeInterval)deadline;
 - (void)axs_opensplit_attachScene:(id<AxsOpenSplitNativeScene>)scene generation:(NSUInteger)generation;
@@ -162,6 +242,7 @@ static pid_t axs_opensplit_processID(id process) {
         completion(NO, axs_opensplit_error(2, @"Invalid application identifier or logical scene size.")); return;
     }
     _axs_opensplit_openCompletion = [completion copy];
+    _axs_opensplit_discoveryDiagnostics = [NSMutableDictionary dictionary];
     _axs_opensplit_opening = YES;
     _axs_opensplit_size = size;
     NSUInteger generation = ++_axs_opensplit_generation;
@@ -180,7 +261,7 @@ static pid_t axs_opensplit_processID(id process) {
             [self axs_opensplit_finishOpen:axs_opensplit_error(4, @"Requested application could not be resolved with a matching bundle identity.")]; return;
         }
         NSError *discoveryError = nil;
-        id<AxsOpenSplitNativeScene> existing = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:_axs_opensplit_application error:&discoveryError];
+        id<AxsOpenSplitNativeScene> existing = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:_axs_opensplit_application diagnostics:_axs_opensplit_discoveryDiagnostics error:&discoveryError];
         if (discoveryError) { [self axs_opensplit_finishOpen:discoveryError]; return; }
         id existingProcess = axs_opensplit_signature(existing, @selector(clientProcess), "@", @[]) ? [existing clientProcess] : nil;
         pid_t existingPID = axs_opensplit_processID(existingProcess);
@@ -198,42 +279,74 @@ static pid_t axs_opensplit_processID(id process) {
         [self axs_opensplit_finishOpen:axs_opensplit_error(7, exception.reason ?: @"Native discovery exception.")];
     }
 }
-+ (id<AxsOpenSplitNativeScene>)axs_opensplit_discoverSceneForApplication:(id<AxsOpenSplitNativeApplication>)application error:(NSError **)error {
++ (id<AxsOpenSplitNativeScene>)axs_opensplit_discoverSceneForApplication:(id<AxsOpenSplitNativeApplication>)application diagnostics:(NSMutableDictionary *)diagnostics error:(NSError **)error {
     if (error) *error = nil;
-    @try {
-        BOOL modernRoute = NO;
-        if (axs_opensplit_signature(application, @selector(_baseSceneIdentifier), "@", @[])) {
-            id managerClass = NSClassFromString(@"FBSceneManager");
-            if (axs_opensplit_signature(managerClass, @selector(sharedInstance), "@", @[])) {
-                id<AxsOpenSplitNativeSceneManager> manager = [managerClass sharedInstance];
-                if (axs_opensplit_signature(manager, @selector(sceneWithIdentifier:), "@", @[@"@"])) {
-                    modernRoute = YES;
-                    NSString *identifier = [application _baseSceneIdentifier];
-                    if (identifier && ![identifier isKindOfClass:NSString.class]) {
-                        if (error) *error = axs_opensplit_error(4, @"Application base-scene identifier is not a string.");
-                        return nil;
-                    }
-                    if (identifier.length) {
-                        id scene = [manager sceneWithIdentifier:identifier];
-                        if (scene) return scene;
-                    }
-                }
-            }
-        }
-        if (axs_opensplit_signature(application, @selector(mainScene), "@", @[])) return [application mainScene];
-        // A supported modern route with no scene yet is launch/poll eligible.
-        if (!modernRoute && error) *error = axs_opensplit_error(4, @"Neither the ABI-checked base-scene/FBSceneManager chain nor legacy mainScene discovery is available.");
-        return nil;
-    } @catch (NSException *exception) {
-        if (error) *error = axs_opensplit_error(7, exception.reason ?: @"Native scene discovery exception.");
+    diagnostics = diagnostics ?: [NSMutableDictionary dictionary];
+    [diagnostics removeAllObjects];
+    BOOL supported = NO;
+    NSString *bundle = axs_opensplit_signature(application, @selector(bundleIdentifier), "@", @[]) ? [application bundleIdentifier] : nil;
+    if (![bundle isKindOfClass:NSString.class] || !bundle.length) {
+        if (error) *error = axs_opensplit_error(4, @"Cannot discover a scene without a verified application identity.");
         return nil;
     }
+    // The original's main-display ENTITY -> HANDLE -> sceneIfExists path.
+    // A base identifier is only a candidate; it need not name a registered scene.
+    @try {
+        id scene = axs_opensplit_primaryHandleScene(application, bundle, diagnostics, &supported);
+        if (scene) return scene;
+    } @catch (NSException *exception) { diagnostics[@"exception"] = [@"entity:" stringByAppendingString:exception.name]; }
+    @try {
+        if (axs_opensplit_signature(application, @selector(_baseSceneIdentifier), "@", @[])) {
+            supported = YES;
+            id identifier = [application _baseSceneIdentifier];
+            id scene = [identifier isKindOfClass:NSString.class] ? axs_opensplit_registeredScene(identifier) : nil;
+            NSString *reason = nil;
+            BOOL usable = axs_opensplit_usableScene(scene, bundle, identifier, &reason);
+            diagnostics[@"base"] = reason;
+            if (usable) return scene;
+        } else diagnostics[@"base"] = @"unavailable_or_ABI";
+        if (axs_opensplit_signature(application, @selector(mainScene), "@", @[])) {
+            supported = YES;
+            id scene = [application mainScene];
+            NSString *reason = nil;
+            BOOL usable = axs_opensplit_usableScene(scene, bundle, nil, &reason);
+            diagnostics[@"legacy"] = reason;
+            if (usable) return scene;
+        } else diagnostics[@"legacy"] = @"unavailable_or_ABI";
+        id<AxsOpenSplitNativeSceneManager> manager = axs_opensplit_nativeSceneManager();
+        if (axs_opensplit_signature(manager, @selector(scenesMatchingPredicate:), "@", @[@"@"])) {
+            supported = YES;
+            id collection = [manager scenesMatchingPredicate:[NSPredicate predicateWithValue:YES]];
+            NSArray *scenes = [collection isKindOfClass:NSArray.class] ? collection :
+                [collection isKindOfClass:NSSet.class] ? [collection allObjects] :
+                [collection isKindOfClass:NSOrderedSet.class] ? [collection array] : nil;
+            if (!scenes || scenes.count > 4096) diagnostics[@"enumeration"] = @"invalid_collection";
+            else {
+                Class specClass = NSClassFromString(@"UIApplicationSceneSpecification");
+                NSMutableArray *matches = [NSMutableArray array];
+                for (id<AxsOpenSplitNativeScene> scene in scenes) {
+                    // Do not select an arbitrary extension/keyboard scene, or the
+                    // first of multiple app windows. No private block ABI is used.
+                    if (!specClass || !axs_opensplit_signature(scene, @selector(specification), "@", @[]) ||
+                        ![[scene specification] isKindOfClass:specClass]) continue;
+                    NSString *reason = nil;
+                    if (axs_opensplit_usableScene(scene, bundle, nil, &reason) && ![matches containsObject:scene]) [matches addObject:scene];
+                    if (matches.count > 1) break;
+                }
+                diagnostics[@"enumeration"] = [NSString stringWithFormat:@"live_matches=%lu", (unsigned long)matches.count];
+                if (matches.count == 1) return matches.firstObject;
+                if (matches.count > 1 && error) *error = axs_opensplit_error(26, @"Multiple live app scenes were found, but no verified primary handle selected one. Refusing an arbitrary scene.");
+            }
+        } else diagnostics[@"enumeration"] = @"unavailable_or_ABI";
+    } @catch (NSException *exception) { diagnostics[@"exception"] = exception.name; }
+    if (!supported && error) *error = axs_opensplit_error(4, [@"No compatible scene-discovery route. " stringByAppendingString:axs_opensplit_discoverySummary(diagnostics)]);
+    return nil;
 }
 - (void)axs_opensplit_pollForScene:(NSUInteger)generation deadline:(CFTimeInterval)deadline {
     if (generation != _axs_opensplit_generation || !_axs_opensplit_opening) return;
     @try {
         NSError *discoveryError = nil;
-        id<AxsOpenSplitNativeScene> scene = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:_axs_opensplit_application error:&discoveryError];
+        id<AxsOpenSplitNativeScene> scene = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:_axs_opensplit_application diagnostics:_axs_opensplit_discoveryDiagnostics error:&discoveryError];
         if (discoveryError) { [self axs_opensplit_finishOpen:discoveryError]; return; }
         if (scene) {
             if (!axs_opensplit_signature(scene, @selector(clientProcess), "@", @[])) {
@@ -245,7 +358,9 @@ static pid_t axs_opensplit_processID(id process) {
             }
         }
         if (CACurrentMediaTime() >= deadline) {
-            [self axs_opensplit_finishOpen:axs_opensplit_error(8, @"Timed out waiting for a live main scene after native launch.")]; return;
+            NSString *details = axs_opensplit_discoverySummary(_axs_opensplit_discoveryDiagnostics);
+            NSString *message = [NSString stringWithFormat:@"未取得可托管的活跃 App 场景（等待 8 秒）。\n%@\n请截图反馈以上诊断；本次没有创建浮窗。", details];
+            [self axs_opensplit_finishOpen:axs_opensplit_error(8, message)]; return;
         }
         __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -359,7 +474,7 @@ static pid_t axs_opensplit_processID(id process) {
     @try {
         if (!_axs_opensplit_scene || !_axs_opensplit_presenter || !_axs_opensplit_view ||
             [axs_opensplit_owners() objectForKey:_axs_opensplit_sceneID] != self ||
-            [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:_axs_opensplit_application error:nil] != _axs_opensplit_scene ||
+            axs_opensplit_registeredScene(_axs_opensplit_sceneID) != _axs_opensplit_scene ||
             !axs_opensplit_signature(_axs_opensplit_scene, @selector(clientProcess), "@", @[]) ||
             !axs_opensplit_signature(_axs_opensplit_presenter, @selector(presentationView), "@", @[]) ||
             [_axs_opensplit_presenter presentationView] != _axs_opensplit_view) return NO;
@@ -511,13 +626,12 @@ static pid_t axs_opensplit_processID(id process) {
     [axs_opensplit_restoreQuarantine() addObject:restoringIdentifier];
     [axs_opensplit_restoreAcknowledged() removeObject:restoringIdentifier];
     @try {
-        NSError *discoveryError = nil;
-        id currentScene = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:_axs_opensplit_application error:&discoveryError];
+        id currentScene = axs_opensplit_registeredScene(restoringIdentifier);
         id process = axs_opensplit_signature(scene, @selector(clientProcess), "@", @[]) ? [scene clientProcess] : nil;
-        if (discoveryError || currentScene != scene || axs_opensplit_processID(process) != _axs_opensplit_pid ||
+        if (currentScene != scene || axs_opensplit_processID(process) != _axs_opensplit_pid ||
             !axs_opensplit_signature(process, @selector(bundleIdentifier), "@", @[]) ||
             ![[(id<AxsOpenSplitNativeApplication>)process bundleIdentifier] isEqualToString:_axs_opensplit_bundle]) {
-            finish(discoveryError ?: axs_opensplit_error(20, @"Captured settings were not written into a replaced or unidentifiable scene/process.")); return;
+            finish(axs_opensplit_error(20, @"Captured settings were not written into a replaced or unidentifiable scene/process.")); return;
         }
         if (!axs_opensplit_signature(scene, @selector(updateSettings:withTransitionContext:completion:), "v", @[@"@", @"@", @"@?"])) {
             finish(axs_opensplit_error(20, @"Cannot restore scene: native settings transaction is no longer available.")); return;
@@ -610,7 +724,7 @@ static pid_t axs_opensplit_processID(id process) {
         if (axs_opensplit_signature(front, @selector(bundleIdentifier), "@", @[]) &&
             [[front bundleIdentifier] isEqualToString:_axs_opensplit_bundle]) {
             NSError *discoveryError = nil;
-            id<AxsOpenSplitNativeScene> scene = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:front error:&discoveryError];
+            id<AxsOpenSplitNativeScene> scene = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:front diagnostics:nil error:&discoveryError];
             if (discoveryError) { completion(NO, discoveryError); return; }
             id process = axs_opensplit_signature(scene, @selector(clientProcess), "@", @[]) ? [scene clientProcess] : nil;
             pid_t pid = axs_opensplit_processID(process);
@@ -638,7 +752,6 @@ static pid_t axs_opensplit_processID(id process) {
     UIView *view = _axs_opensplit_view;
     id<AxsOpenSplitNativeScene> scene = _axs_opensplit_scene;
     id snapshot = _axs_opensplit_changedSettings ? _axs_opensplit_savedSettings : nil;
-    id<AxsOpenSplitNativeApplication> application = _axs_opensplit_application;
     NSString *identifier = [_axs_opensplit_sceneID copy];
     NSString *bundle = [_axs_opensplit_bundle copy];
     pid_t originalPID = _axs_opensplit_pid;
@@ -655,7 +768,7 @@ static pid_t axs_opensplit_processID(id process) {
             if (!snapshot || !identifier.length) return;
             [axs_opensplit_restoreQuarantine() addObject:identifier];
             [axs_opensplit_restoreAcknowledged() removeObject:identifier];
-            id current = [AxsOpenSplitSceneSession axs_opensplit_discoverSceneForApplication:application error:nil];
+            id current = axs_opensplit_registeredScene(identifier);
             id process = axs_opensplit_signature(scene, @selector(clientProcess), "@", @[]) ? [scene clientProcess] : nil;
             if (current != scene || originalPID <= 0 || axs_opensplit_processID(process) != originalPID ||
                 !axs_opensplit_signature(process, @selector(bundleIdentifier), "@", @[]) ||

@@ -15,14 +15,27 @@
 - (BOOL)launchApplicationWithIdentifier:(NSString *)identifier suspended:(BOOL)suspended;
 - (id)_accessibilityFrontMostApplication;
 @end
+// Default entity/handle route observed at original sub_b880c / b7cfc.
+// Do not use newEntity... or a generating initializer while merely polling.
+@protocol AxsOpenSplitNativeSceneEntity <NSObject>
++ (id)defaultEntityWithApplicationForMainDisplay:(id)application;
+- (id)sceneHandle;
+@end
+@protocol AxsOpenSplitNativeSceneHandle <NSObject>
+- (NSString *)sceneIdentifier;
+- (id)sceneIfExists;
+@end
 @protocol AxsOpenSplitNativeSceneManager <NSObject>
 + (id)sharedInstance;
 - (id)sceneWithIdentifier:(NSString *)identifier;
+// RuntimeBrowser FBSceneManager.h; object ABI, no guessed private block ABI.
+- (id)scenesMatchingPredicate:(NSPredicate *)predicate;
 @end
 @protocol AxsOpenSplitNativeScene <NSObject>
 - (id)clientProcess;
 - (NSString *)identifier;
 - (id)settings;
+- (id)specification;
 - (id)uiPresentationManager;
 - (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(void (^)(void))completion;
 @end
