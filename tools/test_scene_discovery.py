@@ -25,8 +25,9 @@ with tempfile.TemporaryDirectory(prefix='opensplit-scene-test-') as d:
   pathlib.Path(sys.argv[sys.argv.index('--emit')+1]).write_text(src.read_text())
  if '--generate-only' in sys.argv:
   print(json.dumps({'generated_bytes':src.stat().st_size,'source_sha256':hashlib.sha256(s.encode()).hexdigest()}));sys.exit(0)
- cc=subprocess.check_output(['xcrun','--find','clang'],text=True).strip()
- subprocess.run([cc,'-fobjc-arc','-fblocks','-Wall','-Wextra','-Werror','-framework','Foundation','-framework','CoreGraphics',str(src),'-o',str(exe)],check=True)
+ cc=subprocess.check_output(['xcrun','--sdk','macosx','--find','clang'],text=True).strip()
+ sdk=subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip()
+ subprocess.run([cc,'-isysroot',sdk,'-fobjc-arc','-fblocks','-Wall','-Wextra','-Werror','-framework','Foundation','-framework','CoreGraphics',str(src),'-o',str(exe)],check=True)
  result=subprocess.run([str(exe)],check=True,text=True,capture_output=True)
  report={'suite':'production scene discovery with Foundation test doubles','production_source_sha256':hashlib.sha256(s.encode()).hexdigest(),'fixture_sha256':hashlib.sha256(fixture.encode()).hexdigest(),'result':result.stdout.strip(),'device_validation':False}
  (R/'scene-discovery-tests.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
